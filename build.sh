@@ -77,8 +77,7 @@ require_cmd python3
 require_cmd make
 
 if [[ "$(uname -s)" != "Linux" ]]; then
-  echo "This pinned Mu-Silicium build flow is intended for Linux hosts." >&2
-  echo "Use a Linux distribution or WSL2 rather than native macOS for this builder." >&2
+  echo "Only linux hosts are supported." >&2
   exit 1
 fi
 
@@ -110,12 +109,9 @@ if ! git -C "$MU_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 fi
 
 if (( ! MU_DIR_IS_EXTERNAL )); then
-  echo "Resetting builder-managed Mu-Silicium workspace to a clean upstream state ..."
   git -C "$MU_DIR" submodule foreach --recursive 'git reset --hard && git clean -fd'
   git -C "$MU_DIR" reset --hard
   git -C "$MU_DIR" clean -fd
-else
-  echo "Using external MU_DIR; preserving its existing working-tree changes."
 fi
 
 echo "Checking out pinned Mu-Silicium revision ..."
@@ -175,7 +171,6 @@ apply_patch_once() {
   git -C "$repo" status --short >&2 || true
   echo "Git's patch diagnostics:" >&2
   git -C "$repo" apply --check --verbose "$patch" >&2 || true
-  echo "No patch was applied. Inspect the first reported file/hunk before changing pins or forcing the patch." >&2
   exit 1
 }
 
@@ -232,7 +227,7 @@ if [[ ! -f "$MU_ORCHESTRATOR" ]]; then
   exit 1
 fi
 
-echo "Building beyond1lte firmware and Android boot image through Mu's native pipeline ($TARGET / AARCH64) ..."
+echo "Building beyond1lte firmware ..."
 (
   cd "$MU_DIR"
   python "$MU_ORCHESTRATOR" --device beyond1lte --release "$TARGET"
@@ -240,7 +235,7 @@ echo "Building beyond1lte firmware and Android boot image through Mu's native pi
 
 NATIVE_BOOT_IMAGE="$MU_DIR/Mu-beyond1lte.img"
 if [[ ! -s "$NATIVE_BOOT_IMAGE" ]]; then
-  echo "Mu's build_uefi.py did not produce the expected image: $NATIVE_BOOT_IMAGE" >&2
+  echo "Mu did not produce the expected image: $NATIVE_BOOT_IMAGE" >&2
   exit 1
 fi
 if [[ "$(head -c 8 "$NATIVE_BOOT_IMAGE")" != "ANDROID!" ]]; then
@@ -270,23 +265,6 @@ for fd in "${fd_files[@]}"; do
   cp "$fd" "$OUT_DIR/$(basename "$fd")"
 done
 
-{
-  echo "Target: beyond1lte (Samsung Galaxy S10 / SM-G973F)"
-  echo "Mu-Silicium: $MU_COMMIT"
-  echo "Mu_Basecore: $BASECORE_COMMIT"
-  echo "Build type: $TARGET"
-  echo "DTB: beyond1lte.dtb (provided u-boot.dtb)"
-  echo "Boot manager: Mu built-in"
-  echo "FVApplication: built-in dummy UEFI application (FV-resident)"
-  if ((FV_DIR_SET)); then
-    echo "External FV directory: $FV_DIR (supplied for RAW freeform embedding)"
-  else
-    echo "External FV directory: none"
-  fi
-  echo "Android image packaging: Mu build_uefi.py (native pipeline)"
-  echo "Built: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  echo
-  sha256sum "$OUT_DIR"/*.fd "$OUT_DIR"/*.efi "$OUT_DIR"/*.dtb "$OUT_DIR"/*.img 2>/dev/null || true
-} > "$OUT_DIR/build-info.txt"
+sha256sum "$OUT_DIR"/*.fd "$OUT_DIR"/*.efi "$OUT_DIR"/*.dtb "$OUT_DIR"/*.img 2>/dev/null > "$OUT_DIR/build-info.txt" || true
 
 echo "Build artifacts copied to: $OUT_DIR"
