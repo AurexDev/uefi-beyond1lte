@@ -2,6 +2,13 @@
 
 Mu-Silicium firmware builder for the Samsung Galaxy S10 with additional patches.
 
+## Requirements
+- Linux host
+- Bash 4.0+
+- Git
+- Python 3.10+
+- GNU Make
+
 ## Building
 ```bash
 ./build.sh
