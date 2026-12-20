@@ -1,8 +1,5 @@
-/** @file
-  Minimal FV-resident application for the Galaxy S10 UEFI builder.
+// SPDX-License-Identifier: GPL-2.0-only
 
-  SPDX-License-Identifier: BSD-2-Clause-Patent
-**/
 #include <Uefi.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>

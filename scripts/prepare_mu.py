@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply the S10 overlay and configure the FV application and resources."""
+# SPDX-License-Identifier: GPL-2.0-only
 
 from __future__ import annotations
 
@@ -74,7 +74,6 @@ def ensure_line(path: Path, line: str, before: str | None = None) -> None:
 
 
 def ensure_dsc_section_line(path: Path, section: str, line: str) -> None:
-    """Insert a DSC entry into the requested top-level section, not at EOF."""
     text = path.read_text(encoding="utf-8")
     if line in text:
         return
@@ -116,7 +115,6 @@ def clear_optional_app_integrations(mu: Path) -> None:
 
 
 def copy_fv_directory(source: Path, destination: Path) -> list[tuple[str, Path]]:
-    """Copy a resource tree and return its files with POSIX relative names."""
     if not source.is_dir():
         fail(f"--fv-dir is not an existing directory: {source}")
 
@@ -141,7 +139,6 @@ def copy_fv_directory(source: Path, destination: Path) -> list[tuple[str, Path]]
 
 
 def fv_file_guid(relative_path: str) -> str:
-    """Return a stable FFS GUID derived from a resource's relative path."""
     guid = uuid.uuid5(FV_FILES_NAMESPACE, relative_path)
     if guid == FV_APPLICATION_GUID:
         fail(f"FV resource GUID collides with FVApplication: {relative_path}")
@@ -149,13 +146,11 @@ def fv_file_guid(relative_path: str) -> str:
 
 
 def fdf_path_is_safe(relative_path: str, allow_spaces: bool = False) -> bool:
-    """Return whether a path can be used as an FDF token or UI string."""
     pattern = r"[A-Za-z0-9_./ -]+" if allow_spaces else r"[A-Za-z0-9_./-]+"
     return re.fullmatch(pattern, relative_path) is not None
 
 
 def update_fdf(fdf: Path, files: list[tuple[str, Path]]) -> None:
-    """Add the built-in app and optional RAW resources to the main FV."""
     text = fdf.read_text(encoding="utf-8")
 
     # NumBlocks=0 makes FVMAIN only as large as its contents. Tie it to the
@@ -264,7 +259,6 @@ def add_fv_content(
 
 
 def disable_acpi(mu: Path) -> None:
-    """Remove incomplete ACPI package paths, table hooks, and shell tooling."""
     board = mu / "Platforms/Samsung/beyond1ltePkg"
 
     # The pinned platform declares three nonexistent/inapplicable ACPI package
