@@ -1,0 +1,33 @@
+## @file
+#  ResetSystemLib for Samsung Galaxy S10 (Exynos 9820).
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = S10ResetSystemLib
+  FILE_GUID                      = 9A78C5F2-2D13-4D0D-A3BD-9D2F780E9820
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = ResetSystemLib
+  CONSTRUCTOR                    = S10ResetSystemLibConstructor
+
+[Sources]
+  ResetSystemLib.c
+
+[Packages]
+  ArmPkg/ArmPkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  ArmMonitorLib
+  BaseLib
+  DebugLib
+  DxeServicesTableLib
+  IoLib
+  UefiBootServicesTableLib
+  UefiRuntimeLib
+
+[Guids]
+  gEfiEventVirtualAddressChangeGuid  ## CONSUMES ## Event
+  gEfiEndOfDxeEventGroupGuid           ## CONSUMES ## Event

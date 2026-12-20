@@ -1,0 +1,343 @@
+From: Samsung S10 investigation <vibe@mistral.ai>
+Subject: [PATCH mu] MsBootOptionsLib: replace generic "Internal Storage" boot
+ option with proper EFI application detection and boot order
+
+The Silicium MsBootOptionsLib currently registers a generic "Internal
+Storage" boot option that delegates to MsBootPolicy with an "SSD"
+parameter. This hides the actual EFI applications present in firmware
+volumes and on storage partitions from the Boot Manager Menu.
+
+This patch:
+
+1. Removes the generic "Internal Storage" boot option registration.
+2. Adds DeleteBootOptionByDescription() to clean up old "Internal
+   Storage" and "Internal UEFI Shell 2.0" boot options from NVRAM.
+3. Registers FV-resident applications with proper names:
+   "Firmware Volume (Shell.efi)" and "Firmware Volume (FVApplication.efi)".
+4. Adds ScanEfiDirectoryForBootOptions() which recursively scans the
+   \EFI directory on each SimpleFileSystem partition for ALL .EFI files
+   (not hardcoded names), creating boot options like
+   "Internal Storage (Partition X, \EFI\path\to\app.efi)".
+   Uses FileDevicePath() correctly (it already returns a complete
+   device path - do not append DevicePathFromHandle again).
+5. Calls EfiBootManagerConnectAll() before scanning so UFS/DiskIo/
+   Partition/FAT drivers produce SimpleFileSystem handles.
+6. Boot order: Internal Storage EFI apps first, then Firmware Volume
+   apps, then USB/PXE/platform options.
+
+All boot options appear directly in the built-in Boot Manager Menu
+(BootManagerMenuApp) with accurate, human-readable names.
+
+Signed-off-by: Samsung S10 investigation <vibe@mistral.ai>
+---
+ .../Library/MsBootOptionsLib/MsBootOptionsLib.c | 328 ++++++++++++++-
+ .../Library/MsBootOptionsLib/MsBootOptionsLib.inf |  12 ++-
+ 2 files changed, 340 insertions(+), 6 deletions(-)
+
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.c b/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.c
+index 5cc415e5..9d99bbe4 100644
+--- a/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.c
++++ b/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.c
+@@ -12,9 +12,17 @@
+ #include <Library/MemoryAllocationLib.h>
+ #include <Library/UefiLib.h>
+ #include <Library/PcdLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/PrintLib.h>
+ 
+ #include <Protocol/FirmwareVolume2.h>
+ #include <Protocol/LoadedImage.h>
++#include <Protocol/SimpleFileSystem.h>
++#include <Guid/FileInfo.h>
++
++#define FV_APPLICATION_FV_APP_NAME  L"Firmware Volume (FVApplication.efi)"
++#define FV_APPLICATION_FV_FILE_GUID { 0x5AE9940D, 0x1B0F, 0x4D1C, { 0xB3, 0xD7, 0x7C, 0xB3, 0x67, 0x1F, 0x9C, 0x5D } }
++#define SHELL_FV_APP_NAME   L"Firmware Volume (Shell.efi)"
+ 
+ EFI_STATUS
+ BuildFwLoadOption (
+@@ -235,22 +243,255 @@ RegisterFvBootOption (
+   return NewOption.OptionNumber;
+ }
+ 
++/**
++  Delete any existing boot option with the given description.
++  Used to clean up old generic boot options from NVRAM.
++**/
++STATIC
++VOID
++DeleteBootOptionByDescription (
++  IN CHAR16  *Description
++  )
++{
++  EFI_BOOT_MANAGER_LOAD_OPTION *BootOptions     = NULL;
++  UINTN                         BootOptionCount = 0;
++  UINTN                         Index;
++
++  BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
++  if (BootOptions == NULL) {
++    return;
++  }
++
++  for (Index = 0; Index < BootOptionCount; Index++) {
++    if (BootOptions[Index].Description != NULL &&
++        StrCmp (BootOptions[Index].Description, Description) == 0)
++    {
++      EfiBootManagerDeleteLoadOptionVariable (BootOptions[Index].OptionNumber, LoadOptionTypeBoot);
++      DEBUG ((EFI_D_INFO, "%a: Deleted old boot option: %s\n", __FUNCTION__, Description));
++    }
++  }
++
++  EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
++}
++
++/**
++  Recursively scan a directory for .EFI files and register boot options.
++  Device path is built with FileDevicePath() which already includes the
++  handle's device path - do NOT append DevicePathFromHandle() again.
++**/
++STATIC
++VOID
++ScanEfiDirectoryForBootOptions (
++  IN EFI_HANDLE          *Handle,
++  IN EFI_FILE_PROTOCOL   *Dir,
++  IN CHAR16              *DirPath,
++  IN UINTN                PartitionIndex
++  )
++{
++  EFI_STATUS          Status;
++  EFI_FILE_PROTOCOL   *Next;
++  EFI_FILE_INFO       *FileInfo;
++  UINTN               FileInfoSize;
++  CHAR16              *FullPath;
++  CHAR16              *Description;
++  EFI_DEVICE_PATH_PROTOCOL  *DevicePath;
++  EFI_BOOT_MANAGER_LOAD_OPTION  NewOption;
++  BOOLEAN             IsDir;
++
++  while (TRUE) {
++    FileInfoSize = 0;
++    Next = NULL;
++    Status = Dir->Read (Dir, &FileInfoSize, NULL);
++    if (Status != EFI_BUFFER_TOO_SMALL) {
++      break;
++    }
++
++    FileInfo = AllocateZeroPool (FileInfoSize);
++    if (FileInfo == NULL) {
++      return;
++    }
++
++    Status = Dir->Read (Dir, &FileInfoSize, FileInfo);
++    if (EFI_ERROR (Status)) {
++      FreePool (FileInfo);
++      break;
++    }
++
++    if (StrCmp (FileInfo->FileName, L".") == 0 || StrCmp (FileInfo->FileName, L"..") == 0) {
++      FreePool (FileInfo);
++      continue;
++    }
++
++    IsDir = (FileInfo->Attribute & EFI_FILE_DIRECTORY) != 0;
++
++    // Build full path
++    FullPath = AllocateZeroPool ((StrLen (DirPath) + StrLen (FileInfo->FileName) + 2) * sizeof (CHAR16));
++    if (FullPath == NULL) {
++      FreePool (FileInfo);
++      continue;
++    }
++    UnicodeSPrint (FullPath, (StrLen (DirPath) + StrLen (FileInfo->FileName) + 2) * sizeof (CHAR16), L"%s\\%s", DirPath, FileInfo->FileName);
++
++    if (IsDir) {
++      // Recurse into subdirectory
++      Status = Dir->Open (Dir, &Next, FileInfo->FileName, EFI_FILE_MODE_READ, 0);
++      if (!EFI_ERROR (Status)) {
++        ScanEfiDirectoryForBootOptions (Handle, Next, FullPath, PartitionIndex);
++        Next->Close (Next);
++      }
++    } else {
++      // Check if it's a .EFI file
++      UINTN NameLen = StrLen (FileInfo->FileName);
++      if (NameLen > 4 &&
++          (StrCmp (&FileInfo->FileName[NameLen - 4], L".EFI") == 0 ||
++           StrCmp (&FileInfo->FileName[NameLen - 4], L".efi") == 0))
++      {
++        Description = AllocateZeroPool (256 * sizeof (CHAR16));
++        if (Description != NULL) {
++          UnicodeSPrint (Description, 256 * sizeof (CHAR16), L"Internal Storage (Partition %d, %s)", PartitionIndex, FullPath);
++
++          // FileDevicePath() already returns a complete device path
++          // (handle device path + file path). Use it directly.
++          DevicePath = FileDevicePath (Handle, FullPath);
++          if (DevicePath != NULL) {
++            Status = EfiBootManagerInitializeLoadOption (
++                       &NewOption,
++                       LoadOptionNumberUnassigned,
++                       LoadOptionTypeBoot,
++                       LOAD_OPTION_ACTIVE,
++                       Description,
++                       DevicePath,
++                       NULL,
++                       0
++                       );
++            if (!EFI_ERROR (Status)) {
++              EfiBootManagerAddLoadOptionVariable (&NewOption, (UINTN)-1);
++              EfiBootManagerFreeLoadOption (&NewOption);
++            }
++            // DevicePath is owned by the load option, don't free it
++          }
++          FreePool (Description);
++        }
++      }
++    }
++
++    FreePool (FullPath);
++    FreePool (FileInfo);
++  }
++}
++
++/**
++  Connect all devices and scan for ALL EFI applications on storage partitions.
++  Recursively scans the \EFI directory for any .EFI file.
++**/
++STATIC
++VOID
++RegisterStoragePartitionBootOptions (
++  VOID
++  )
++{
++  EFI_STATUS                       Status;
++  EFI_HANDLE                       *HandleBuffer;
++  UINTN                            HandleCount;
++  UINTN                            Index;
++  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *SimpleFs;
++  EFI_FILE_PROTOCOL                *Root;
++  EFI_FILE_PROTOCOL                *EfiDir;
++  UINTN                            PartitionIndex;
++
++  HandleBuffer  = NULL;
++  HandleCount   = 0;
++  PartitionIndex = 0;
++
++  Status = gBS->LocateHandleBuffer (
++                  ByProtocol,
++                  &gEfiSimpleFileSystemProtocolGuid,
++                  NULL,
++                  &HandleCount,
++                  &HandleBuffer
++                  );
++  if (EFI_ERROR (Status) || HandleCount == 0) {
++    return;
++  }
++
++  for (Index = 0; Index < HandleCount; Index++) {
++    Status = gBS->HandleProtocol (
++                    HandleBuffer[Index],
++                    &gEfiSimpleFileSystemProtocolGuid,
++                    (VOID **)&SimpleFs
++                    );
++    if (EFI_ERROR (Status)) {
++      continue;
++    }
++
++    PartitionIndex++;
++
++    Status = SimpleFs->OpenVolume (SimpleFs, &Root);
++    if (EFI_ERROR (Status)) {
++      continue;
++    }
++
++    // Open \EFI directory and recursively scan for all .EFI files
++    Status = Root->Open (Root, &EfiDir, L"\\EFI", EFI_FILE_MODE_READ, 0);
++    if (!EFI_ERROR (Status)) {
++      ScanEfiDirectoryForBootOptions (HandleBuffer[Index], EfiDir, L"\\EFI", PartitionIndex);
++      EfiDir->Close (EfiDir);
++    }
++
++    Root->Close (Root);
++  }
++
++  FreePool (HandleBuffer);
++}
++
++/**
++  Connect all devices and scan for EFI applications on storage partitions.
++  Mirrors MsBootPolicy behavior: ConnectAll before scanning SimpleFileSystem
++  handles so UFS/DiskIo/Partition/FAT drivers have produced the filesystems.
++**/
++STATIC
++VOID
++RegisterStorageScanNotify (
++  VOID
++  )
++{
++  STATIC BOOLEAN  AlreadyRegistered = FALSE;
++
++  if (AlreadyRegistered) {
++    return;
++  }
++  AlreadyRegistered = TRUE;
++
++  EfiBootManagerConnectAll ();
++  RegisterStoragePartitionBootOptions ();
++}
++
+ VOID
+ EFIAPI
+ MsBootOptionsLibRegisterDefaultBootOptions ()
+ {
+   EFI_PLATFORM_BOOT_OPTION *BootOption;
+   UINT8                     BootOptionCount;
++  EFI_GUID                  FVApplicationGuid = FV_APPLICATION_FV_FILE_GUID;
++  EFI_GUID                  ShellGuid  = { 0x7C04A583, 0x9E3E, 0x4F1C, { 0xAD, 0x65, 0xE0, 0x52, 0x68, 0xD0, 0xB4, 0xD1 } };
+ 
+-  // Register Default Boot Options
+-  RegisterFvBootOption (&gMsBootPolicyFileGuid,            L"Internal Storage", (UINTN)-1, LOAD_OPTION_ACTIVE, (UINT8 *)"SSD", sizeof ("SSD"));
+-  RegisterFvBootOption (&gMsBootPolicyFileGuid,            L"USB Storage",      (UINTN)-1, LOAD_OPTION_ACTIVE, (UINT8 *)"USB", sizeof ("USB"));
+-  RegisterFvBootOption (FixedPcdGetPtr (PcdUfpLoaderFile), L"FFU Mode",         (UINTN)-1, LOAD_OPTION_HIDDEN, NULL, 0);
++  // Clean up old generic boot options from NVRAM
++  DeleteBootOptionByDescription (L"Internal Storage");
++  DeleteBootOptionByDescription (L"Internal UEFI Shell 2.0");
+ 
+-  // Get Platform Boot Options
+-  GetPlatformBootOptions (&BootOption, &BootOptionCount);
++  // 1. Register Internal Storage EFI apps FIRST (connects devices + scans)
++  RegisterStorageScanNotify ();
++
++  // 2. Register FV-resident applications with proper names
++  RegisterFvBootOption (&ShellGuid,  SHELL_FV_APP_NAME,  (UINTN)-1, LOAD_OPTION_ACTIVE, NULL, 0);
++  RegisterFvBootOption (&FVApplicationGuid, FV_APPLICATION_FV_APP_NAME, (UINTN)-1, LOAD_OPTION_ACTIVE, NULL, 0);
+ 
+-  // Register Platform Boot Options
++  // 3. Register USB Storage and PXE (keep existing behavior)
++  RegisterFvBootOption (&gMsBootPolicyFileGuid, L"USB Storage", (UINTN)-1, LOAD_OPTION_ACTIVE, (UINT8 *)"USB", sizeof ("USB"));
++  RegisterFvBootOption (&gMsBootPolicyFileGuid, L"PXE Network", (UINTN)-1, LOAD_OPTION_ACTIVE, (UINT8 *)"PXE", sizeof ("PXE"));
++
++  // 4. Register Platform Boot Options
++  GetPlatformBootOptions (&BootOption, &BootOptionCount);
+   for (UINT8 i = 0; i < BootOptionCount; i++) {
+     RegisterFvBootOption (BootOption[i].AppGuid, BootOption[i].AppName, (UINTN)-1, BootOption[i].LoadAttribute, NULL, 0);
+   }
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.inf b/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.inf
+index ead26b57..fe1003ba 100644
+--- a/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.inf
++++ b/Silicon/Silicium/SiliciumPkg/Library/MsBootOptionsLib/MsBootOptionsLib.inf
+@@ -30,13 +30,17 @@
+   MemoryAllocationLib
+   UefiLib
+   PcdLib
++  BaseMemoryLib
++  PrintLib
+ 
+ [Guids]
+   gMsBootPolicyFileGuid
++  gEfiFileInfoGuid
+ 
+ [Protocols]
+   gEfiLoadedImageProtocolGuid
+   gEfiFirmwareVolume2ProtocolGuid
++  gEfiSimpleFileSystemProtocolGuid
+ 
+ [FixedPcd]
+   gSiliciumPkgTokenSpaceGuid.PcdUfpLoaderFile

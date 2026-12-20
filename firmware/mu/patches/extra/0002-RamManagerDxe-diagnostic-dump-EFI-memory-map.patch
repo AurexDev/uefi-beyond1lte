@@ -1,0 +1,72 @@
+From: Samsung S10 investigation <vibe@mistral.ai>
+Subject: [PATCH mu 2/3] RamManagerDxe: diagnostic dump of usable ranges and the
+ EFI memory map
+
+DIAGNOSTIC ONLY - do not treat as a functional change.
+
+ManageRam() builds the allocatable memory that the OS ultimately sees: it
+computes the usable ranges from RamManagerLib and adds every EFI-memory-map
+gap inside them to the GCD as EfiConventionalMemory. Its DEBUG output is
+currently limited to per-gap success/failure lines from HandleRamRange,
+which makes it hard to verify the final map against the DTB /memory banks.
+
+This patch logs, at DEBUG_WARN level (visible on the serial debug console):
+
+  * each usable range [Address, Address+Length) handed to ParseMemoryRange;
+  * the complete EFI memory map after all gap additions, with physical
+    range, descriptor Type and Attributes for every entry.
+
+With this output, one boot establishes:
+
+  * whether the GCD mapping operations succeeded for the added ranges;
+  * whether the two low-memory holes 0xbab00000-0xc0000000 and
+    0xe0000000-0xe1900000 are advertised as conventional memory
+    (Type 7) before any kernel is loaded;
+  * whether the NS_IRAM +0x848 memory-size model (MemoryEnd =
+    BASE_32GB + MemorySize) matches the actual installed DRAM.
+
+It does not print and does not depend on any random seed, and it does not
+change the shutdown or boot sequence.
+
+Signed-off-by: Samsung S10 investigation <vibe@mistral.ai>
+---
+ Silicon/Silicium/SiliciumPkg/Drivers/RamManagerDxe/RamManager.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/Silicon/Silicium/SiliciumPkg/Drivers/RamManagerDxe/RamManager.c b/Silicon/Silicium/SiliciumPkg/Drivers/RamManagerDxe/RamManager.c
+index 33110dd..5ebc04c 100644
+--- a/Silicon/Silicium/SiliciumPkg/Drivers/RamManagerDxe/RamManager.c
++++ b/Silicon/Silicium/SiliciumPkg/Drivers/RamManagerDxe/RamManager.c
+@@ -209,10 +209,32 @@ ManageRam (
+ 
+   // Go thru each Memory Range
+   for (UINT8 i = 0; i < MemoryRangeCount; i++) {
++    // Show Usable Range
++    DEBUG ((EFI_D_WARN, "B2L Usable Range: 0x%llx - 0x%llx\n",
++            (UINT64)MemoryRange[i].Address,
++            (UINT64)(MemoryRange[i].Address + MemoryRange[i].Length)));
++
+     // Parse Memory Range
+     ParseMemoryRange (MemoryRange[i].Address, (EFI_PHYSICAL_ADDRESS)(MemoryRange[i].Address + MemoryRange[i].Length));
+   }
+ 
++  // B2L diagnostic: dump the resulting EFI memory map. Compare this list
++  // with the DTB /memory banks to verify that no non-RAM range (e.g. the
++  // 0xbab00000-0xc0000000 and 0xe0000000-0xe1900000 holes) is advertised as
++  // EfiConventionalMemory (Type = 7). Read-only; does not alter behavior.
++  DEBUG ((EFI_D_WARN, "B2L EFI Memory Map (%d descriptors):\n",
++          (UINT32)MEMORY_DESCRIPTOR_LIST_SIZE (EfiMemoryMapSize, DescriptorSize)));
++  for (UINTN i = 0; i < MEMORY_DESCRIPTOR_LIST_SIZE (EfiMemoryMapSize, DescriptorSize); i++) {
++    EFI_MEMORY_DESCRIPTOR *Descriptor = GET_MEMORY_DESCRIPTOR (EfiMemoryMap, i, DescriptorSize);
++
++    DEBUG ((EFI_D_WARN, "B2L MemMap [%02d] 0x%016lx - 0x%016lx Type=0x%x Attr=0x%llx\n",
++            (UINT32)i,
++            (UINT64)Descriptor->PhysicalStart,
++            (UINT64)(Descriptor->PhysicalStart + EFI_PAGES_TO_SIZE (Descriptor->NumberOfPages)),
++            (UINT32)Descriptor->Type,
++            (UINT64)Descriptor->Attribute));
++  }
++
+ cleanup:
+   // Free EFI Memory Map Buffer
+   if (EfiMemoryMap != NULL) {

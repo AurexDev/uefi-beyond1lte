@@ -1,0 +1,5 @@
+# Mu_Basecore at the commit Mu-Silicium pins (submodule Mu_Basecore of boot/firmware/mu) (tools/srctree.py).
+TREE=out/mu/Mu_Basecore
+GIT_URL=https://github.com/microsoft/mu_basecore.git
+GIT_COMMIT=762a65dad79e2934cddbefa467b7e2c7b5ee4bc0
+SUBMODULES=BaseTools/Source/C/BrotliCompress/brotli MdeModulePkg/Library/BrotliCustomDecompressLib/brotli MdeModulePkg/Universal/RegularExpressionDxe/oniguruma MdePkg/Library/BaseFdtLib/libfdt MdePkg/Library/MipiSysTLib/mipisyst SecurityPkg/DeviceSecurity/SpdmLib/libspdm UnitTestFrameworkPkg/Library/CmockaLib/cmocka

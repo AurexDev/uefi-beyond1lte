@@ -1,0 +1,107 @@
+From: Samsung S10 investigation <vibe@mistral.ai>
+Subject: [PATCH mu 5/6] RamManagerLib: clamp the usable memory interval to
+ the platform-declared end of physical RAM
+
+RamManagerDxe builds the allocatable EFI memory map by scanning the gaps
+inside a broad usable interval [PcdSystemMemoryBase, MemoryEnd), where
+MemoryEnd is derived in RamManagerLib/GetMemorySpace() from a 64-bit
+read at NS_IRAM+0x848:
+
+    MemoryEnd = BASE_32GB + MemorySize     (when MemoryStart == 2 GiB)
+
+That register read is a cross-platform adaptation and is not authoritative
+for Exynos 9820: Samsung's own exynos9820 EDK2 port
+(edk2-exynos Platform/Samsung/exynos9820/exynos9820.dsc) declares the
+memory size as a fixed PCD (PcdSystemMemorySize = 0x200000000, 8 GB) and
+performs no such runtime read. If the value read on this device exceeds
+the real RAM size, MemoryEnd lands above the top of physical RAM
+(0xA00000000 = 40 GB: low bank below 4 GB plus high bank 0x880000000-
+0xA00000000) and RamManagerDxe maps the nonexistent range above 40 GB
+into the GCD as system memory, which DxeCore then advertises as
+EfiConventionalMemory.
+
+With CONFIG_RANDOMIZE_BASE=y the Linux EFI stub's efi_random_alloc()
+(drivers/firmware/efi/libstub/randomalloc.c) picks a random slot from
+the EfiConventionalMemory descriptors and relocates the kernel image
+there with memcpy(); an allocation in the nonexistent range faults
+immediately, before any kernel logging - matching the observed early
+crash with KASLR enabled while nokaslr (no random allocation) boots.
+The other KASLR-specific stub paths were verified to fail cleanly from
+source: the RNG/SMC calls run on every boot via efi_random_get_seed(),
+allocation failures return errors, kaslr_early_init() degrades to offset
+0 without a seed/RNDR, and the stub builds a fresh 2 MiB FDT buffer.
+
+This change adds a fixed PCD, PcdSystemMemoryEnd (default MAX_UINT64 =
+unbounded, so other platforms are unaffected), clamps MemoryEnd to it in
+GetMemorySpace(), and sets it to 0xA00000000 for beyond1lte. The clamp
+can only remove address ranges at or above the real top of RAM; it can
+never remove real memory, so a working boot configuration is unaffected.
+It eliminates the only source-identified path that can advertise
+nonexistent memory as allocatable.
+
+Runtime confirmation: the mu/0002 diagnostic already dumps the usable
+ranges and the full EFI memory map (type/attribute per descriptor) to
+the on-screen debug log; with this patch no descriptor at or above
+0xA00000000 may appear as Type=7 (EfiConventionalMemory).
+---
+ Platforms/Samsung/beyond1ltePkg/beyond1lte.dsc            |  6 ++++++
+ .../SamsungPkg/Library/RamManagerLib/RamManager.c         |  6 ++++++
+ .../SamsungPkg/Library/RamManagerLib/RamManagerLib.inf    |  1 +
+ .../Samsung/SamsungPkg/SamsungPkg.dec                     |  4 ++++
+ 4 files changed, 17 insertions(+)
+
+diff --git a/Platforms/Samsung/beyond1ltePkg/beyond1lte.dsc b/Platforms/Samsung/beyond1ltePkg/beyond1lte.dsc
+index f4a5ce8..d02178d 100644
+--- a/Platforms/Samsung/beyond1ltePkg/beyond1lte.dsc
++++ b/Platforms/Samsung/beyond1ltePkg/beyond1lte.dsc
+@@ -33,6 +33,12 @@
+   #
+   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x80000000
+ 
++  #
++  # End of physical RAM (8 GB total: low bank below 4 GB plus high bank
++  # 0x880000000-0xA00000000). Clamps the RamManagerDxe usable interval so
++  # that nonexistent memory is never advertised as EfiConventionalMemory.
++  gSamsungPkgTokenSpaceGuid.PcdSystemMemoryEnd|0xA00000000
++
+   #
+   # PcdSystemMemorySize BURADA EZILMIYOR - DENENDI, ETKISI OLMADI.
+   #
+diff --git a/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManager.c b/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManager.c
+index 8e46804..3541f79 100644
+--- a/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManager.c
++++ b/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManager.c
+@@ -73,6 +73,12 @@ GetMemorySpace ()
+     MemoryEnd = MemoryStart + MemorySize;
+   }
+ 
++  // Bound the usable interval by the platform-declared end of physical
++  // RAM. The NS_IRAM size read above is not authoritative on every SoC;
++  // without this clamp an oversized value would make RamManagerDxe
++  // advertise nonexistent memory as EfiConventionalMemory.
++  MemoryEnd = MIN (MemoryEnd, FixedPcdGet64 (PcdSystemMemoryEnd));
++
+   return EFI_SUCCESS;
+ }
+ 
+diff --git a/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManagerLib.inf b/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManagerLib.inf
+index 7a2eea9..0141d26 100644
+--- a/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManagerLib.inf
++++ b/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManagerLib.inf
+@@ -33,3 +33,4 @@
+   gSamsungPkgTokenSpaceGuid.PcdHasSecurePgtbl
+   gSamsungPkgTokenSpaceGuid.PcdHasHarx
+   gSamsungPkgTokenSpaceGuid.PcdHasDrmPlugin
++  gSamsungPkgTokenSpaceGuid.PcdSystemMemoryEnd
+diff --git a/Silicon/Samsung/SamsungPkg/SamsungPkg.dec b/Silicon/Samsung/SamsungPkg/SamsungPkg.dec
+index ff17983..c769691 100644
+--- a/Silicon/Samsung/SamsungPkg/SamsungPkg.dec
++++ b/Silicon/Samsung/SamsungPkg/SamsungPkg.dec
+@@ -26,3 +26,7 @@
+   gSamsungPkgTokenSpaceGuid.PcdHasSecurePgtbl|FALSE|BOOLEAN|0x0000D100
+   gSamsungPkgTokenSpaceGuid.PcdHasHarx|FALSE|BOOLEAN|0x0000D101
+   gSamsungPkgTokenSpaceGuid.PcdHasDrmPlugin|FALSE|BOOLEAN|0x0000D102
++  #
++  # End of physical RAM bounding the RamManagerDxe usable interval
++  # (MAX_UINT64 = unbounded).
++  gSamsungPkgTokenSpaceGuid.PcdSystemMemoryEnd|0xFFFFFFFFFFFFFFFF|UINT64|0x0000D103

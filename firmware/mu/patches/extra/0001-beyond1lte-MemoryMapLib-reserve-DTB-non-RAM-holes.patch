@@ -1,0 +1,65 @@
+From: Samsung S10 investigation <vibe@mistral.ai>
+Subject: [PATCH mu 1/3] beyond1lte: MemoryMapLib: reserve the DRAM ranges absent
+ from the DTB /memory banks
+
+The beyond1lte memory model is built in two places:
+
+  * PEI (MemoryInitPei.c) turns the platform MemoryMapLib table into
+    resource/allocation HOBs. Only the ranges listed there exist in the
+    initial EFI memory map.
+  * RamManagerDxe (ManageRam/ParseMemoryRange) then scans the gaps of the
+    EFI memory map inside the broad usable interval
+    [PcdSystemMemoryBase, BASE_32GB + MemorySize) minus the five
+    SMC/HVC-reported carve-outs (secure DRAM, H-ARx, DRM plugin, secure
+    PGTBL, DRAM2 4-34 GiB) and adds every uncovered gap to the GCD as
+    EfiConventionalMemory via MapMemoryRegion.
+
+The original Samsung beyond1lte DTB (Resources/DTBs/beyond1lte.dtb in the
+pre-modification tree) declares exactly six RAM banks:
+
+    0x80000000-0xbab00000, 0xc0000000-0xe0000000, 0xe1900000-0x100000000,
+    0x880000000-0x900000000, 0x900000000-0x980000000, 0x980000000-0xa00000000
+
+The two low ranges 0xbab00000-0xc0000000 (85 MiB) and
+0xe0000000-0xe1900000 (25 MiB) are inside the broad interval but are not
+part of any RAM bank, and none of the five carve-out queries covers them.
+At source level RamManagerDxe therefore adds both holes as conventional
+memory: GCD AddMemorySpace and ArmSetMemoryAttributes succeed because they
+are ordinary addresses inside the DRAM aperture, and DxeCore then
+advertises them to the OS as EfiConventionalMemory (Mu_Basecore
+MdeModulePkg/Core/Dxe/Mem/Page.c converts GCD system memory into
+conventional descriptors). The EFI stub (efi_random_alloc) and later the
+Linux page allocator can then place data into ranges the platform
+firmware never guaranteed to be usable RAM.
+
+Declaring the two holes as fixed MEM_RES/Reserv entries makes DxeCore turn
+the resource HOBs into EfiGcdMemoryTypeReserved GCD entries, which appear
+as EfiReservedMemoryType in the EFI memory map (same mechanism as the
+existing "S10 seclog_mem" and other DTB-derived reservations). The
+RamManagerDxe gap scan then sees them as covered and never maps them.
+
+Signed-off-by: Samsung S10 investigation <vibe@mistral.ai>
+---
+ .../Library/MemoryMapLib/MemoryMapLib.c       |  9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/Platforms/Samsung/beyond1ltePkg/Library/MemoryMapLib/MemoryMapLib.c b/Platforms/Samsung/beyond1ltePkg/Library/MemoryMapLib/MemoryMapLib.c
+index 691d4a9..be4272e 100644
+--- a/Platforms/Samsung/beyond1ltePkg/Library/MemoryMapLib/MemoryMapLib.c
++++ b/Platforms/Samsung/beyond1ltePkg/Library/MemoryMapLib/MemoryMapLib.c
+@@ -13,6 +13,15 @@ gMemoryDescriptor[] = {
+   {"S10 mm_debug",        0x91200000ULL, 0x00001000ULL, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH},
+   {"S10 seclog_mem",      0xC0000000ULL, 0x00080000ULL, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH},
+ 
++  // DRAM ranges that are absent from every /memory bank of the original
++  // Samsung beyond1lte DTB (0xbab00000-0xc0000000 and 0xe0000000-0xe1900000).
++  // RamManagerDxe adds EFI-memory-map gaps inside the broad usable interval
++  // as EfiConventionalMemory, so these holes must be declared here as fixed
++  // reserved resources; otherwise they become allocatable system memory even
++  // though the OS device tree does not describe them as RAM.
++  {"S10 ddr_hole_1",      0xBAB00000ULL, 0x05500000ULL, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH},
++  {"S10 ddr_hole_2",      0xE0000000ULL, 0x01900000ULL, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH},
++
+   // Firmware image and runtime allocations. Keep the 8 MiB FD and stack
+   // separate, and place the DXE heap after the display carve-out.
+   {"UEFI FD",             0xC9000000ULL, 0x00800000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},

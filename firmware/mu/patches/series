@@ -1,0 +1,3 @@
+# Applied by build.sh in this order.
+platform.patch
+silicon.patch

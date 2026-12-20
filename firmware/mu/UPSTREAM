@@ -1,0 +1,5 @@
+# Pinned Mu-Silicium source tree and required submodules.
+TREE=work/Mu-Silicium
+GIT_URL=https://github.com/Project-Silicium/Mu-Silicium
+GIT_COMMIT=a8ca6f0d63709a55f66e8f68b0356da4a7cc75d5
+SUBMODULES=Binaries Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl

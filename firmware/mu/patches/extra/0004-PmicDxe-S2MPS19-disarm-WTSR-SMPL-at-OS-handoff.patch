@@ -1,0 +1,230 @@
+From: Samsung S10 investigation <vibe@mistral.ai>
+Subject: [PATCH mu 4/4] PmicDxe/S2MPS19: disarm WTSR/SMPL/SUB_SMPL when the
+ OS takes over
+
+On beyond1lte, InitS2mps19() arms the S2MPS19 WTSR (watchdog timer
+software reset) and SMPL (sudden momentary power loss) features during
+every DXE boot by setting bits 6 and 7 of RTC register 0x01, and it
+also performs an undocumented write to RTC register 0x1B. Nothing on
+this platform ever disarms WTSR/SMPL again:
+
+  * The board-specific ResetSystemLib clears PS_HOLD without touching
+    the PMIC, while the generic S5E9820Pkg ResetSystemLib explicitly
+    disarms WTSR (SetWtsr(ID_S2MPS19, FALSE)) before clearing PS_HOLD.
+  * Samsung's vendor kernel arms WTSR/SMPL from the RTC driver and
+    disarms all three features in its .shutdown callback before every
+    power-off (drivers/rtc/rtc-s2mps19.c, s2m_rtc_shutdown()).
+  * The mainline kernel this platform boots has no S2MPS19 RTC driver
+    at all: it can neither feed WTSR nor disarm it before shutdown.
+
+The U-Boot boot path never arms these features, and power-off from
+Linux works there. Under Mu-Silicium they are left armed across the
+OS handoff and at power-off time - a PMIC state that no Samsung
+codebase produces at shutdown. If WTSR or SMPL fires while the PMU is
+shutting down after PS_HOLD is released, the PMIC re-asserts power and
+the device reboots instead of staying off.
+
+Disarm WTSR, SMPL and SUB_SMPL at ExitBootServices, in boot-services
+context where the SPEEDY protocol is still usable. This makes the
+handoff state identical to the proven-working U-Boot path while
+keeping the features armed for the entire firmware session (including
+the UEFI boot manager, whose own power-off already works).
+
+Also correct S2MPS19_RTC_SMPL_SET: SMPL_EN is bit 7 of the 8-bit
+WTSR_SMPL register (vendor rtc-s2mp.h: SMPL_EN_SHIFT = 7). The old
+definition included BIT8, which is outside the register and was
+silently lost in the UINT8 read-modify-write, and add the matching
+S2MPS19_RTC_SUB_SMPL_SET (CAP_SEL bit 3, SUB_SMPL_EN_SHIFT = 3).
+
+This is a state-configuration correction, not a proven root-cause fix:
+the UEFI menu power-off works with WTSR/SMPL armed, so the armed state
+alone cannot explain the menu/Linux difference. It removes the
+confirmed PMIC-state difference between the working U-Boot path and
+the failing Mu path, and matches Samsung's own shutdown practice.
+Whether it fixes the reboot-on-power-off must be confirmed on device
+(see POWER_OFF_INVESTIGATION.md).
+
+Signed-off-by: Samsung S10 investigation <vibe@mistral.ai>
+---
+ Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.c | 92 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.h | 9 ++++++++-
+ 2 files changed, 100 insertions(+), 1 deletion(-)
+
+diff --git a/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.h b/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.h
+--- a/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.h
++++ b/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.h
+@@ -53,8 +53,15 @@
+ //
+ // WTSR & SMPL Register Bits
+ //
++// WTSR_EN, SMPL_EN and SUB_SMPL_EN are single bits of 8-bit registers:
++// WTSR_EN = bit 6 and SMPL_EN = bit 7 of RTC WTSR_SMPL (0x01), and
++// SUB_SMPL_EN = bit 3 of RTC CAP_SEL (0x03), matching the vendor kernel
++// headers (include/linux/mfd/samsung/rtc-s2mp.h). The previous
++// S2MPS19_RTC_SMPL_SET definition included BIT8, which is outside an
++// 8-bit register and was silently lost in the UINT8 read-modify-write.
+ #define S2MPS19_RTC_WTSR_SET       BIT6
+-#define S2MPS19_RTC_SMPL_SET      (BIT7 | BIT8)
++#define S2MPS19_RTC_SMPL_SET       BIT7
++#define S2MPS19_RTC_SUB_SMPL_SET   BIT3
+
+ //
+ // Regulator Limits
+diff --git a/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.c b/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.c
+--- a/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.c
++++ b/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.c
+@@ -1,6 +1,8 @@
+ #include <Library/DebugLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
+
++#include <Guid/EventGroup.h>
++
+ #include <Protocol/EFISpeedy.h>
+
+ #include "S2mps19.h"
+@@ -10,6 +12,7 @@
+ //
+ STATIC EFI_SPEEDY_PROTOCOL *mSpeedyProtocol = NULL;
+ STATIC UINT8                mBusNumber      = 0;
++STATIC EFI_EVENT            mS2mps19ExitBootServicesEvent = NULL;
+
+ EFI_STATUS
+ S2mps19SetLdo (
+@@ -127,6 +130,39 @@
+ }
+
+ EFI_STATUS
++S2mps19SetSubSmpl (IN BOOLEAN Enable)
++{
++  EFI_STATUS Status;
++  UINT8      Value;
++
++  // Verify SPEEDY Protocol
++  if (mSpeedyProtocol == NULL) {
++    return EFI_NOT_READY;
++  }
++
++  // Get current SUB_SMPL Config
++  Status = mSpeedyProtocol->Read (mBusNumber, S2MPS19_RTC_ADDR, S2MPS19_RTC_CAP_SEL, &Value);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  // Enable/Disable SUB_SMPL
++  if (Enable) {
++    Value |=  S2MPS19_RTC_SUB_SMPL_SET;
++  } else {
++    Value &= ~S2MPS19_RTC_SUB_SMPL_SET;
++  }
++
++  // Write new SUB_SMPL Config
++  Status = mSpeedyProtocol->Write (mBusNumber, S2MPS19_RTC_ADDR, S2MPS19_RTC_CAP_SEL, Value);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  return EFI_SUCCESS;
++}
++
++EFI_STATUS
+ EnableUnknown ()
+ {
+   EFI_STATUS Status;
+@@ -151,6 +187,61 @@
+ }
+
+ EFI_STATUS
++S2mps19DisarmWtsrSmpl (VOID)
++{
++  EFI_STATUS Status;
++  EFI_STATUS ReturnStatus = EFI_SUCCESS;
++
++  // Disable WTSR
++  Status = S2mps19SetWtsr (FALSE);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR, "%a: Failed to Disable WTSR!\n", __FUNCTION__));
++    ReturnStatus = Status;
++  }
++
++  // Disable SMPL
++  Status = S2mps19SetSmpl (FALSE);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR, "%a: Failed to Disable SMPL!\n", __FUNCTION__));
++    ReturnStatus = Status;
++  }
++
++  // Disable SUB_SMPL
++  Status = S2mps19SetSubSmpl (FALSE);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR, "%a: Failed to Disable SUB_SMPL!\n", __FUNCTION__));
++    ReturnStatus = Status;
++  }
++
++  return ReturnStatus;
++}
++
++STATIC
++VOID
++EFIAPI
++S2mps19NotifyExitBootServices (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  // The S2MPS19 watchdog (WTSR) and Sudden Momentary Power Loss (SMPL)
++  // features are armed during DXE to protect the firmware session, but
++  // Samsung's vendor kernel disarms both before power-off (the RTC
++  // driver's .shutdown callback), and the generic S5E9820Pkg
++  // ResetSystemLib also disarms WTSR before clearing PS_HOLD.
++  //
++  // This platform's OS (mainline Linux) has no S2MPS19 RTC driver and
++  // therefore can neither feed nor disarm WTSR itself, and the board
++  // ResetSystemLib only clears PS_HOLD. Disarm both here, at
++  // ExitBootServices, so the state handed to the OS matches the state
++  // the proven-working U-Boot path provides (WTSR/SMPL never armed).
++  // This runs in boot-services context where the SPEEDY protocol is
++  // still usable; at runtime (e.g. inside ResetSystem after the OS has
++  // installed the virtual address map) it no longer is.
++  S2mps19DisarmWtsrSmpl ();
++}
++
++EFI_STATUS
+ InitS2mps19 (
+   IN EFI_SPEEDY_PROTOCOL *SpeedyProtocol,
+   IN UINT8                BusNumber)
+@@ -161,6 +252,21 @@
+   mSpeedyProtocol = SpeedyProtocol;
+   mBusNumber      = BusNumber;
+
++  // Arm WTSR/SMPL for the firmware session; disarm again when an OS
++  // takes over (see S2mps19NotifyExitBootServices). Failure to register
++  // the notification is logged but is not fatal for PMIC init.
++  Status = gBS->CreateEventEx (
++                  EVT_NOTIFY_SIGNAL,
++                  TPL_CALLBACK,
++                  S2mps19NotifyExitBootServices,
++                  NULL,
++                  &gEfiEventExitBootServicesGuid,
++                  &mS2mps19ExitBootServicesEvent
++                  );
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR, "%a: Failed to register ExitBootServices disarm!\n", __FUNCTION__));
++  }
++
+   // Enable ?
+   Status = EnableUnknown ();
+   if (EFI_ERROR (Status)) {
+
+diff --git a/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/PmicDxe.inf b/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/PmicDxe.inf
+--- a/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/PmicDxe.inf
++++ b/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/PmicDxe.inf
+@@ -26,6 +26,9 @@
+   PmicLib
+   IoLib
+
++[Guids]
++  gEfiEventExitBootServicesGuid
++
+ [Protocols]
+   gEfiSpeedyProtocolGuid
+   gEfiHsI2cProtocolGuid

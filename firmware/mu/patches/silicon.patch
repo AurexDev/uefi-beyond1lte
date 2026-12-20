@@ -1,0 +1,159 @@
+diff --git a/Silicon/Samsung/S5E9820Pkg/S5E9820Pkg.dsc.inc b/Silicon/Samsung/S5E9820Pkg/S5E9820Pkg.dsc.inc
+index 12cb34e5..5128ae7d 100644
+--- a/Silicon/Samsung/S5E9820Pkg/S5E9820Pkg.dsc.inc
++++ b/Silicon/Samsung/S5E9820Pkg/S5E9820Pkg.dsc.inc
+@@ -21,6 +21,9 @@
+ 
+ !include SamsungPkg/SamsungPkg.dsc.inc
+ 
++[LibraryClasses]
++  PlatformUfsLib|S5E9820Pkg/Library/PlatformUfsLib/PlatformUfsLib.inf
++
+ [BuildOptions]
+   *_*_AARCH64_CC_FLAGS = -march=armv8.2-a+crypto+rcpc
+ 
+diff --git a/Silicon/Samsung/SamsungPkg/Drivers/UfsDxe/UfsDxe.inf b/Silicon/Samsung/SamsungPkg/Drivers/UfsDxe/UfsDxe.inf
+index 09d521ce..b6462cb8 100644
+--- a/Silicon/Samsung/SamsungPkg/Drivers/UfsDxe/UfsDxe.inf
++++ b/Silicon/Samsung/SamsungPkg/Drivers/UfsDxe/UfsDxe.inf
+@@ -18,6 +18,7 @@
+ [LibraryClasses]
+   UefiBootServicesTableLib
+   UefiDriverEntryPoint
++  TimerLib
+   MemoryMapHelperLib
+   PlatformUfsLib
+   UfsCalAdapterLib
+diff --git a/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManager.c b/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManager.c
+index 609d7e46..8e468040 100644
+--- a/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManager.c
++++ b/Silicon/Samsung/SamsungPkg/Library/RamManagerLib/RamManager.c
+@@ -10,6 +10,7 @@
+ //
+ // Global Variables
+ //
++STATIC EFI_STATUS B2lRamStatus=EFI_NOT_READY;
+ STATIC EFI_PHYSICAL_ADDRESS MemoryStart;
+ STATIC EFI_PHYSICAL_ADDRESS MemoryEnd;
+ STATIC EFI_MEMORY_RANGE     HoleRange[5];
+@@ -19,49 +20,30 @@ GetUsableMemoryRanges (
+   OUT EFI_MEMORY_RANGE **Range,
+   OUT UINT8             *RangeCount)
+ {
+-  // Set Inital Values
+-  EFI_PHYSICAL_ADDRESS  CurrentMemoryStart = MemoryStart;
+-  EFI_MEMORY_RANGE     *LocalRange         = NULL;
+-  UINT8                 LocalRangeCount    = ARRAY_SIZE (HoleRange) + 1;
+-
+-  // Allocate Memory
+-  LocalRange = AllocateZeroPool (sizeof (EFI_MEMORY_RANGE) * LocalRangeCount);
+-  if (LocalRange == NULL) {
+-    DEBUG ((EFI_D_ERROR, "Failed to Allocate Memory for Memory Ranges!\n"));
+-    return EFI_OUT_OF_RESOURCES;
+-  }
+-
+-  // Go thru each Memory Hole
+-  for (UINT8 i = 0; i < ARRAY_SIZE (HoleRange); i++) {
+-    // Verify Memory Hole
+-    if (!HoleRange[i].Address) {
+-      continue;
++  // B2L RAM hole normalization v1
++  if(EFI_ERROR(B2lRamStatus))return B2lRamStatus;
++  EFI_MEMORY_RANGE *Result=AllocateZeroPool(sizeof(EFI_MEMORY_RANGE)*6);
++  if(Result==NULL)return EFI_OUT_OF_RESOURCES;
++  EFI_MEMORY_RANGE Sorted[5];CopyMem(Sorted,HoleRange,sizeof(Sorted));
++  for(UINTN i=0;i<5;i++){
++    if(Sorted[i].Length && (Sorted[i].Address>MAX_UINT64-Sorted[i].Length)){
++      FreePool(Result);return EFI_COMPROMISED_DATA;
+     }
+-
+-    // Set Memory Range Length
+-    UINT64 MemoryRangeLength = HoleRange[i].Address - CurrentMemoryStart;
+-
+-    // Parse Memory Range
+-    if (MemoryRangeLength > 0) {
+-      LocalRange[i].Address = CurrentMemoryStart;
+-      LocalRange[i].Length  = MemoryRangeLength;
++    for(UINTN j=i;j>0 && Sorted[j].Address<Sorted[j-1].Address;j--){
++      EFI_MEMORY_RANGE T=Sorted[j];Sorted[j]=Sorted[j-1];Sorted[j-1]=T;
+     }
+-
+-    // Set new Memory Range Start
+-    CurrentMemoryStart = HoleRange[i].Address + HoleRange[i].Length;
+   }
+-
+-  // Add Remaining Memory
+-  if (MemoryEnd > CurrentMemoryStart) {
+-    LocalRange[LocalRangeCount - 1].Address = CurrentMemoryStart;
+-    LocalRange[LocalRangeCount - 1].Length  = MemoryEnd - CurrentMemoryStart;
++  UINT64 Cursor=MemoryStart;UINT8 Count=0;
++  for(UINTN i=0;i<5;i++){
++    UINT64 Base=Sorted[i].Address,End=Base+Sorted[i].Length;
++    if(!Sorted[i].Length||End<=Cursor||Base>=MemoryEnd)continue;
++    if(Base>Cursor){Result[Count].Address=Cursor;Result[Count++].Length=Base-Cursor;}
++    if(End>MemoryEnd)End=MemoryEnd;
++    if(End>Cursor)Cursor=End;
+   }
+-
+-  // Pass Data
+-  *Range      = LocalRange;
+-  *RangeCount = LocalRangeCount;
+-
+-  return EFI_SUCCESS;
++  if(Cursor<MemoryEnd){Result[Count].Address=Cursor;Result[Count++].Length=MemoryEnd-Cursor;}
++  if(!Count){FreePool(Result);return EFI_NOT_FOUND;}
++  *Range=Result;*RangeCount=Count;return EFI_SUCCESS;
+ }
+ 
+ EFI_STATUS
+@@ -109,6 +91,8 @@ GetMemoryHoles ()
+   if (!EFI_ERROR (Status)) {
+     HoleRange[0].Address = HoleAddress;
+     HoleRange[0].Length  = HoleLength;
++  } else if (Status != EFI_NOT_FOUND) {
++    return Status;
+   }
+ 
+   // Get H-Arx Memory Hole
+@@ -116,6 +100,8 @@ GetMemoryHoles ()
+   if (!EFI_ERROR (Status)) {
+     HoleRange[1].Address = HoleAddress;
+     HoleRange[1].Length  = HoleLength;
++  } else if (Status != EFI_NOT_FOUND) {
++    return Status;
+   }
+ 
+   // Get DRM Plugin Memory Hole
+@@ -123,6 +109,8 @@ GetMemoryHoles ()
+   if (!EFI_ERROR (Status)) {
+     HoleRange[2].Address = HoleAddress;
+     HoleRange[2].Length  = HoleLength;
++  } else if (Status != EFI_NOT_FOUND) {
++    return Status;
+   }
+ 
+   // Get Secure PGTBL Memory Hole
+@@ -130,6 +118,8 @@ GetMemoryHoles ()
+   if (!EFI_ERROR (Status)) {
+     HoleRange[3].Address = HoleAddress;
+     HoleRange[3].Length  = HoleLength;
++  } else if (Status != EFI_NOT_FOUND) {
++    return Status;
+   }
+ 
+   // Add DRAM2 Carve-out
+@@ -147,6 +137,7 @@ GetMemoryData (
+   IN EFI_HANDLE        ImageHandle,
+   IN EFI_SYSTEM_TABLE *SystemTable)
+ {
++  B2lRamStatus=EFI_NOT_READY;
+   EFI_STATUS Status;
+ 
+   // Get Memory Start & End
+@@ -161,5 +152,6 @@ GetMemoryData (
+     return Status;
+   }
+ 
++  B2lRamStatus=EFI_SUCCESS;
+   return EFI_SUCCESS;
+ }

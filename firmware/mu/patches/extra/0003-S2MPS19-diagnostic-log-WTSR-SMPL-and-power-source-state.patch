@@ -1,0 +1,65 @@
+From: Samsung S10 investigation <vibe@mistral.ai>
+Subject: [PATCH mu 3/3] PmicDxe/S2mps19: diagnostic log of WTSR/SMPL and
+ power-source state at firmware handoff
+
+DIAGNOSTIC ONLY - read-only register dumps, no behavior change.
+
+The beyond1lte shutdown investigation needs the PMIC state that Mu-Silicium
+leaves behind, because it differs from the state left by U-Boot:
+
+  * InitS2mps19() explicitly arms WTSR (RTC 0x01 bit 6) and SMPL
+    (RTC 0x01 bit 7) during every DXE boot, and performs an undocumented
+    write to RTC register 0x1B (bit 6).
+  * U-Boot has no S2MPS19 handling at all, so under U-Boot handoff these
+    bits keep whatever value Samsung's first-stage bootloader left.
+  * The board-specific ResetSystemLib does not disarm WTSR/SMPL before
+    clearing PS_HOLD, while the generic S5E9820Pkg ResetSystemLib does.
+
+This patch logs the raw values of RTC WTSR_SMPL (0x01) and the PM
+PWRONSRC (0x10) / OFFSRC (0x11) registers after initialization. The cause
+bits of PWRONSRC/OFFSRC are NOT decoded here; their meaning must be
+verified against the S2MPS19 datasheet before any conclusion is drawn.
+
+Expected use:
+
+  * Boot with this firmware, note WTSR_SMPL (expected WTSR bit set).
+  * Boot the same firmware built with U-Boot (or with the PmicDxe init
+    suppressed), note WTSR_SMPL again. A differing value confirms the
+    firmware-state delta; an identical value refutes the WTSR hypothesis
+    as the cause of the reboot-on-power-off difference.
+
+Signed-off-by: Samsung S10 investigation <vibe@mistral.ai>
+---
+ .../SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.c b/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.c
+index e38d9e2..77a799e 100644
+--- a/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.c
++++ b/Silicon/Samsung/SamsungPkg/Drivers/PmicDxe/S2mps19/S2mps19.c
+@@ -182,5 +182,25 @@ InitS2mps19 (
+     return Status;
+   }
+ 
++  // B2L diagnostic: log the resulting watchdog and power-source state.
++  // Read-only; establishes the PMIC state this firmware hands to the OS.
++  // Bit meanings (esp. PWRONSRC/OFFSRC cause bits) must be verified against
++  // the S2MPS19 datasheet before drawing conclusions.
++  {
++    UINT8 DiagValue;
++
++    if (!EFI_ERROR (mSpeedyProtocol->Read (mBusNumber, S2MPS19_RTC_ADDR, S2MPS19_RTC_WTSR_SMPL, &DiagValue))) {
++      DEBUG ((EFI_D_WARN, "S2MPS19: RTC WTSR_SMPL(0x01) = 0x%02x\n", DiagValue));
++    }
++
++    if (!EFI_ERROR (mSpeedyProtocol->Read (mBusNumber, S2MPS19_PM_ADDR, S2MPS19_PM_PWRONSRC, &DiagValue))) {
++      DEBUG ((EFI_D_WARN, "S2MPS19: PM PWRONSRC(0x10) = 0x%02x\n", DiagValue));
++    }
++
++    if (!EFI_ERROR (mSpeedyProtocol->Read (mBusNumber, S2MPS19_PM_ADDR, S2MPS19_PM_OFFSRC, &DiagValue))) {
++      DEBUG ((EFI_D_WARN, "S2MPS19: PM OFFSRC(0x11) = 0x%02x\n", DiagValue));
++    }
++  }
++
+   return EFI_SUCCESS;
+ }
