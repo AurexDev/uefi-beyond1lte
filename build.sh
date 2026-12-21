@@ -75,6 +75,8 @@ require_cmd() {
 require_cmd git
 require_cmd python3
 require_cmd make
+require_cmd cpp
+require_cmd dtc
 
 if [[ "$(uname -s)" != "Linux" ]]; then
   echo "Only linux hosts are supported." >&2
@@ -85,6 +87,27 @@ if ((DO_CLEAN)); then
   rm -rf "$WORK_DIR" "$OUT_DIR"
 fi
 mkdir -p "$WORK_DIR" "$OUT_DIR"
+
+DTS_DIR="$ROOT/dts"
+DTS_SRC="$DTS_DIR/src/arm64/exynos/exynos9820-beyond1lte.dts"
+DTB_FILE="$WORK_DIR/beyond1lte.dtb"
+
+if [[ ! -f "$DTS_SRC" ]]; then
+  echo "Missing device tree source: $DTS_SRC" >&2
+  exit 1
+fi
+
+echo "Compiling device tree ..."
+cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
+  -I "$DTS_DIR/include" -I "$(dirname "$DTS_SRC")" \
+  -o "$WORK_DIR/beyond1lte.dts.pp" "$DTS_SRC"
+dtc -W no-simple_bus_reg -I dts -O dtb -o "$DTB_FILE" "$WORK_DIR/beyond1lte.dts.pp"
+
+if ! dtc -I dtb -O dts "$DTB_FILE" 2>/dev/null |
+    grep -q 'samsung,exynos9820-decon-takeover'; then
+  echo "Compiled DTB has no DECON takeover node." >&2
+  exit 1
+fi
 
 read_kv() {
   local file="$1" key="$2"
@@ -180,7 +203,7 @@ apply_patch_once "$MU_DIR/Mu_Basecore" "$FIRMWARE/mu-basecore/patches/mu-basecor
 
 PREPARE_ARGS=(
   --mu "$MU_DIR"
-  --dtb "$FIRMWARE/beyond1lte.dtb"
+  --dtb "$DTB_FILE"
   --firmware-source "$FIRMWARE"
 )
 if ((FV_DIR_SET)); then
@@ -244,7 +267,7 @@ if [[ "$(head -c 8 "$NATIVE_BOOT_IMAGE")" != "ANDROID!" ]]; then
 fi
 cp "$NATIVE_BOOT_IMAGE" "$OUT_DIR/Mu-beyond1lte.img"
 
-cp "$FIRMWARE/beyond1lte.dtb" "$OUT_DIR/beyond1lte.dtb"
+cp "$DTB_FILE" "$OUT_DIR/beyond1lte.dtb"
 
 BUILD_DIR="$MU_DIR/Build"
 if [[ ! -d "$BUILD_DIR" ]]; then
