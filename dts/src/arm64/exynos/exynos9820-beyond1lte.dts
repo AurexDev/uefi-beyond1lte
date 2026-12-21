@@ -133,3 +133,7 @@
 		height-mm = <140>;
 	};
 };
+
+&serial1 {
+	status = "okay";
+};

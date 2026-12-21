@@ -7,6 +7,7 @@
 
 #include <dt-bindings/clock/exynos9820.h>
 #include <dt-bindings/clock/samsung,exynos9820-acpm.h>
+#include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/exynos9820.h>
 
@@ -808,6 +809,39 @@
 			samsung,uart-fifosize = <256>;
 
 			status = "disabled";
+		};
+
+		serial1: serial@10840000 {
+			compatible = "samsung,exynos-uart",
+				     "samsung,exynos8895-uart";
+			reg = <0x10840000 0x100>;
+			interrupts = <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH>;
+
+			clock-names = "uart",
+				      "clk_uart_baud0";
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_UART_BT_PCLK>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_UART_BT_IPCLK>;
+
+			samsung,uart-fifosize = <256>;
+			samsung,usi-serial-v2;
+
+			pinctrl-names = "default";
+			pinctrl-0 = <&uart1_bus>;
+
+			status = "disabled";
+
+			bluetooth {
+				compatible = "brcm,bcm4349-bt";
+				shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>;
+				device-wakeup-gpios = <&gpg2 0 GPIO_ACTIVE_HIGH>;
+				interrupt-parent = <&gpa2>;
+				interrupts = <3 IRQ_TYPE_EDGE_RISING>;
+				interrupt-names = "host-wakeup";
+				pinctrl-names = "default";
+				pinctrl-0 = <&bt_en>, <&bt_btwake>, <&bt_hostwake>;
+				max-speed = <3000000>;
+				status = "okay";
+			};
 		};
 
 		usi3: usi@104b00c0 {
