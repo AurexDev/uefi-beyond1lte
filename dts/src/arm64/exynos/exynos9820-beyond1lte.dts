@@ -98,6 +98,49 @@
 		samsung,pin-pud = <0>;
 		samsung,pin-drv = <3>;
 	};
+
+	ssp_gps_pwr_en: ssp-gps-pwr-en-pins {
+		samsung,pins = "gpg0-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	ssp_mcu_req: ssp-mcu-req-pins {
+		samsung,pins = "gpg4-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	ssp_mcu_resp: ssp-mcu-resp-pins {
+		samsung,pins = "gpg4-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_INPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_INPUT>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+};
+
+&pinctrl_peric1 {
+	spi17_bus: spi17-bus-pins {
+		samsung,pins = "gph0-0", "gph0-1", "gph0-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+	};
+
+	spi17_cs: spi17-cs-pins {
+		samsung,pins = "gph0-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+	};
 };
 
 &pinctrl_alive {
@@ -111,6 +154,29 @@
 		samsung,pins = "gpa3-2";
 		samsung,pin-function = <0>;
 		samsung,pin-pud = <0>;
+	};
+
+	ssp_batch_wake: ssp-batch-wake-pins {
+		samsung,pins = "gpa0-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_OUT1>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	ssp_host_req: ssp-host-req-pins {
+		samsung,pins = "gpa1-7";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+	};
+
+	ssp_shub_int: ssp-shub-int-pins {
+		samsung,pins = "gpa4-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
 	};
 };
 
@@ -131,6 +197,77 @@
 		memory-region = <&{/reserved-memory/framebuffer_region@ca000000}>;
 		width-mm = <66>;
 		height-mm = <140>;
+	};
+
+	usi16: usi@109700c0 {
+		compatible = "samsung,exynos850-usi";
+		reg = <0x109700c0 0x20>;
+		ranges;
+
+		clock-names = "pclk", "ipclk";
+		clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI16_USI_PCLK>,
+			 <&cmu_peric1 CLK_GOUT_PERIC1_USI16_USI_IPCLK>;
+
+		samsung,sysreg = <&sysreg_peric1 0x1048>;
+		samsung,mode = <USI_MODE_SPI>;
+
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		status = "okay";
+
+		spi17: spi@10970000 {
+			compatible = "samsung,exynos850-spi";
+			reg = <0x10970000 0x30>;
+			samsung,spi-fifosize = <0x40>;
+			interrupts = <GIC_SPI 426 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			clock-names = "spi", "spi_busclk0";
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI16_USI_PCLK>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_USI16_USI_IPCLK>;
+
+			pinctrl-names = "default";
+			pinctrl-0 = <&spi17_bus &spi17_cs>;
+
+			cs-gpios = <&gph0 3 GPIO_ACTIVE_HIGH>;
+			num-cs = <1>;
+
+			status = "okay";
+
+			shub@0 {
+				compatible = "broadcom,bcm4773-sensorhub";
+				reg = <0>;
+				spi-max-frequency = <25000000>;
+				spi-cpol;
+				spi-cpha;
+
+				power-gpios = <&gpg0 2 GPIO_ACTIVE_HIGH>;
+				mcu-req-gpios = <&gpg4 1 GPIO_ACTIVE_HIGH>;
+				mcu-resp-gpios = <&gpg4 2 GPIO_ACTIVE_HIGH>;
+				ap-sleep-gpios = <&gpa0 5 GPIO_ACTIVE_HIGH>;
+				vdd-supply = <&ldo21m>;
+
+				interrupts-extended = <&gpa1 7 IRQ_TYPE_LEVEL_HIGH>,
+						      <&gpa4 0 IRQ_TYPE_EDGE_FALLING>;
+				interrupt-names = "host-req", "shub-int";
+
+				ssp-ap-type = <1>;
+				ssp-ap-rev = <1>;
+				ssp-acc-position = <4>;
+				ssp-mag-position = <7>;
+				ssp-glass-type = <0>;
+
+				mount-matrix = "-1", "0", "0",
+					       "0", "-1", "0",
+					       "0", "0", "1";
+
+				pinctrl-names = "default";
+				pinctrl-0 = <&ssp_host_req &ssp_mcu_req &ssp_mcu_resp
+					     &ssp_batch_wake &ssp_shub_int &ssp_gps_pwr_en>;
+			};
+		};
 	};
 };
 
